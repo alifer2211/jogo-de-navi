@@ -1,0 +1,602 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>Outer Space</title>
+<style>
+  :root{
+    --bg:#050814;
+    --panel:#0b1220;
+    --accent:#00e5ff;
+    --text:#e6f7ff;
+  }
+  html,body{height:100%;margin:0;font-family:Inter,Arial;background:var(--bg);color:var(--text)}
+  #gameWrap{display:flex;gap:12px;padding:12px;box-sizing:border-box;height:100%}
+  #canvasWrap{flex:1;display:flex;align-items:center;justify-content:center}
+  canvas{background:linear-gradient(180deg,#00111a 0%, #001a2b 100%);border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.6)}
+  #ui{width:320px;background:linear-gradient(180deg,var(--panel),#07101a);padding:12px;border-radius:8px;box-shadow:0 6px 18px rgba(0,0,0,.6)}
+  h2{margin:6px 0 12px 0;font-size:18px;color:var(--accent)}
+  .stat{display:flex;justify-content:space-between;padding:6px 0;border-bottom:1px solid rgba(255,255,255,.03)}
+  button{background:var(--accent);border:none;color:#001;padding:8px 10px;border-radius:6px;cursor:pointer;margin-top:8px}
+  .small{font-size:13px;color:#bcd}
+  .lobbyItem{display:flex;align-items:center;gap:8px;padding:6px;border-radius:6px;margin:6px 0;background:rgba(255,255,255,.02)}
+  .locked{opacity:.35}
+  .drop{padding:6px;border-radius:6px;background:rgba(0,0,0,.2);display:inline-block;margin:4px 2px}
+  #hint{font-size:13px;color:#9fb}
+  .center{display:flex;justify-content:center}
+</style>
+</head>
+<body>
+<div id="gameWrap">
+  <div id="canvasWrap">
+    <canvas id="game" width="900" height="600"></canvas>
+  </div>
+  <div id="ui">
+    <h2>Outer Space</h2>
+    <div class="stat"><div><strong>Pontos</strong></div><div id="score">0</div></div>
+    <div class="stat"><div><strong>Recorde</strong></div><div id="highscore">0</div></div>
+    <div class="stat"><div><strong>Vida</strong></div><div id="hp">100</div></div>
+    <div class="stat"><div><strong>Arma</strong></div><div id="weaponName">Tiro Simples</div></div>
+    <div style="margin-top:8px">
+      <div class="small">Controles: ←↑→↓ ou WASD, Espaço para atirar, L para Lobby</div>
+      <div id="hint" class="small">Derrube inimigos para coletar drops e desbloquear naves/cores.</div>
+    </div>
+    <div style="margin-top:12px">
+      <button id="startBtn">Iniciar / Reiniciar</button>
+      <button id="toggleLobby" style="background:#2b6">Abrir Lobby (L)</button>
+    </div>
+
+    <div id="lobbyPanel" style="display:none;margin-top:12px">
+      <h3 style="color:var(--accent);margin:6px 0">Lobby</h3>
+      <div class="small">Escolha sua nave e cor. Itens são desbloqueados por progresso.</div>
+
+      <h4 style="margin:8px 0 4px 0">Naves</h4>
+      <div id="shipsList"></div>
+
+      <h4 style="margin:8px 0 4px 0">Cores</h4>
+      <div id="colorsList"></div>
+
+      <div style="margin-top:8px" class="center">
+        <button id="closeLobby" style="background:#f90">Fechar Lobby</button>
+      </div>
+    </div>
+
+    <div style="margin-top:12px">
+      <h4 style="margin:6px 0 4px 0">Drops recentes</h4>
+      <div id="recentDrops" class="small"></div>
+    </div>
+  </div>
+</div>
+
+<script>
+/* Outer Space - jogo simples em canvas
+   Mecânicas:
+   - Player com nave selecionável e cor
+   - Armas: single, spread, laser (temporário)
+   - Inimigos: 3 tipos (fraco, médio, forte) com comportamento simples
+   - Drops: chance de dropar arma, vida, nave, cor
+   - Lobby: mostra naves/cores desbloqueadas; desbloqueios por score/kill
+   - Salva highscore e desbloqueios em localStorage
+*/
+
+// ---------- Configurações ----------
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const W = canvas.width, H = canvas.height;
+
+let running = false;
+let paused = false;
+let lastTime = 0;
+let spawnTimer = 0;
+let spawnInterval = 1200; // ms
+let score = 0;
+let highscore = Number(localStorage.getItem('os_highscore') || 0);
+let kills = 0;
+
+// Player state
+let player = {
+  x: W/2, y: H - 80, w: 36, h: 36,
+  speed: 4.2,
+  hp: 100,
+  maxHp: 100,
+  weapon: 'single', // single, spread, laser
+  weaponTimer: 0, // for temporary weapons like laser
+  shipType: 'classic', // selected ship
+  color: '#00e5ff'
+};
+
+// Entities
+let bullets = [];
+let enemies = [];
+let drops = [];
+
+// UI elements
+const scoreEl = document.getElementById('score');
+const hpEl = document.getElementById('hp');
+const highEl = document.getElementById('highscore');
+const weaponEl = document.getElementById('weaponName');
+const recentDropsEl = document.getElementById('recentDrops');
+highEl.textContent = highscore;
+
+// Input
+const keys = {};
+window.addEventListener('keydown', e => {
+  keys[e.key.toLowerCase()] = true;
+  if(e.key === ' '){ e.preventDefault(); } // prevent page scroll
+  if(e.key.toLowerCase() === 'l'){ toggleLobby(); }
+});
+window.addEventListener('keyup', e => { keys[e.key.toLowerCase()] = false; });
+
+// ---------- Lobby / Unlocks ----------
+const defaultShips = [
+  {id:'classic', name:'Clássica', unlock:0},
+  {id:'viper', name:'Viper', unlock:200},
+  {id:'titan', name:'Titan', unlock:600}
+];
+const defaultColors = [
+  {id:'#00e5ff', name:'Ciano', unlock:0},
+  {id:'#ff6b6b', name:'Vermelho', unlock:150},
+  {id:'#9bff7a', name:'Verde', unlock:400}
+];
+
+let unlocked = JSON.parse(localStorage.getItem('os_unlocked') || 'null');
+if(!unlocked){
+  unlocked = {ships:['classic'], colors:['#00e5ff']};
+  localStorage.setItem('os_unlocked', JSON.stringify(unlocked));
+}
+
+function unlockItem(type, id){
+  if(type === 'ship' && !unlocked.ships.includes(id)){
+    unlocked.ships.push(id);
+    saveUnlocked();
+    showRecentDrop('Nave desbloqueada: ' + id);
+  }
+  if(type === 'color' && !unlocked.colors.includes(id)){
+    unlocked.colors.push(id);
+    saveUnlocked();
+    showRecentDrop('Cor desbloqueada');
+  }
+}
+function saveUnlocked(){ localStorage.setItem('os_unlocked', JSON.stringify(unlocked)); }
+
+// Lobby UI
+const lobbyPanel = document.getElementById('lobbyPanel');
+const shipsList = document.getElementById('shipsList');
+const colorsList = document.getElementById('colorsList');
+
+function renderLobby(){
+  shipsList.innerHTML = '';
+  defaultShips.forEach(s=>{
+    const unlockedFlag = unlocked.ships.includes(s.id) || score >= s.unlock;
+    const div = document.createElement('div');
+    div.className = 'lobbyItem' + (unlockedFlag ? '' : ' locked');
+    div.innerHTML = `<div style="width:36px;height:24px;background:#222;border-radius:4px;display:flex;align-items:center;justify-content:center">${s.name[0]}</div>
+                     <div style="flex:1"><strong>${s.name}</strong><div class="small">Desbloqueia em ${s.unlock} pts</div></div>
+                     <div><button ${unlockedFlag ? '' : 'disabled'} data-ship="${s.id}">${player.shipType===s.id?'Equipado':'Equipar'}</button></div>`;
+    shipsList.appendChild(div);
+  });
+  colorsList.innerHTML = '';
+  defaultColors.forEach(c=>{
+    const unlockedFlag = unlocked.colors.includes(c.id) || score >= c.unlock;
+    const div = document.createElement('div');
+    div.className = 'lobbyItem' + (unlockedFlag ? '' : ' locked');
+    div.innerHTML = `<div style="width:36px;height:24px;background:${c.id};border-radius:4px;border:1px solid rgba(255,255,255,.06)"></div>
+                     <div style="flex:1"><strong>${c.name}</strong><div class="small">Desbloqueia em ${c.unlock} pts</div></div>
+                     <div><button ${unlockedFlag ? '' : 'disabled'} data-color="${c.id}">${player.color===c.id?'Selecionada':'Selecionar'}</button></div>`;
+    colorsList.appendChild(div);
+  });
+
+  // attach events
+  shipsList.querySelectorAll('button[data-ship]').forEach(b=>{
+    b.onclick = ()=>{ player.shipType = b.dataset.ship; renderLobby(); };
+  });
+  colorsList.querySelectorAll('button[data-color]').forEach(b=>{
+    b.onclick = ()=>{ player.color = b.dataset.color; renderLobby(); };
+  });
+}
+
+// ---------- Entities and gameplay ----------
+function spawnEnemy(){
+  // enemy types: 0=weak,1=medium,2=strong
+  const r = Math.random();
+  let type = 0;
+  if(r > 0.85) type = 2;
+  else if(r > 0.5) type = 1;
+  const x = 40 + Math.random()*(W-80);
+  const y = -40;
+  const base = {x,y, vx: (Math.random()-0.5)*1.2, vy: 0.4 + Math.random()*0.6, angle:0};
+  if(type===0) enemies.push(Object.assign(base, {type, hp:10, score:10, size:22}));
+  if(type===1) enemies.push(Object.assign(base, {type, hp:25, score:30, size:30}));
+  if(type===2) enemies.push(Object.assign(base, {type, hp:60, score:80, size:40}));
+}
+
+function fireBullet(x,y,dx,dy,owner='player',power=8,life=2000){
+  bullets.push({x,y,dx,dy,owner,power,spawn:Date.now(),life});
+}
+
+function enemyFire(e){
+  // simple enemy shot toward player
+  const dx = (player.x - e.x);
+  const dy = (player.y - e.y);
+  const mag = Math.hypot(dx,dy) || 1;
+  const speed = 2.2 + e.type*0.6;
+  fireBullet(e.x, e.y, dx/mag*speed, dy/mag*speed, 'enemy', 8, 5000);
+}
+
+function dropAt(x,y){
+  // chance: 60% nothing, 20% weapon, 10% life, 5% ship, 5% color
+  const r = Math.random();
+  if(r < 0.6) return;
+  if(r < 0.8) drops.push({x,y,type:'weapon',sub:randomWeapon(),ttl:12000});
+  else if(r < 0.9) drops.push({x,y,type:'life',sub:25,ttl:12000});
+  else if(r < 0.95) {
+    const ship = defaultShips[Math.floor(Math.random()*defaultShips.length)].id;
+    drops.push({x,y,type:'ship',sub:ship,ttl:12000});
+  } else {
+    const color = defaultColors[Math.floor(Math.random()*defaultColors.length)].id;
+    drops.push({x,y,type:'color',sub:color,ttl:12000});
+  }
+}
+
+function randomWeapon(){
+  const arr = ['single','spread','laser'];
+  return arr[Math.floor(Math.random()*arr.length)];
+}
+
+// ---------- Game loop ----------
+function startGame(){
+  // reset
+  bullets = []; enemies = []; drops = [];
+  score = 0; kills = 0;
+  player.x = W/2; player.y = H-80; player.hp = player.maxHp;
+  player.weapon = 'single'; player.weaponTimer = 0;
+  spawnTimer = 0; running = true; paused = false;
+  document.getElementById('weaponName').textContent = 'Tiro Simples';
+  renderLobby();
+  lastTime = performance.now();
+  requestAnimationFrame(loop);
+}
+
+function loop(ts){
+  if(!running) return;
+  const dt = ts - lastTime;
+  lastTime = ts;
+  if(!paused){
+    update(dt);
+    draw();
+  } else {
+    draw(true);
+  }
+  requestAnimationFrame(loop);
+}
+
+function update(dt){
+  // spawn logic
+  spawnTimer += dt;
+  if(spawnTimer > spawnInterval){
+    spawnTimer = 0;
+    spawnEnemy();
+    // gradually increase difficulty
+    if(spawnInterval > 500) spawnInterval *= 0.995;
+  }
+
+  // player movement
+  let mvx=0,mvy=0;
+  if(keys['arrowleft']||keys['a']) mvx=-1;
+  if(keys['arrowright']||keys['d']) mvx=1;
+  if(keys['arrowup']||keys['w']) mvy=-1;
+  if(keys['arrowdown']||keys['s']) mvy=1;
+  const mag = Math.hypot(mvx,mvy) || 1;
+  player.x += (mvx/mag)*player.speed;
+  player.y += (mvy/mag)*player.speed;
+  player.x = Math.max(20, Math.min(W-20, player.x));
+  player.y = Math.max(20, Math.min(H-20, player.y));
+
+  // shooting
+  if(keys[' '] && Date.now()%100 < 50){ // simple rate limiter
+    shoot();
+  }
+  if(player.weaponTimer > 0){
+    player.weaponTimer -= dt;
+    if(player.weaponTimer <= 0){
+      player.weapon = 'single';
+      weaponEl.textContent = 'Tiro Simples';
+    }
+  }
+
+  // bullets update
+  bullets = bullets.filter(b=>{
+    const age = Date.now() - b.spawn;
+    if(age > b.life) return false;
+    b.x += b.dx;
+    b.y += b.dy;
+    // remove if offscreen
+    if(b.x < -50 || b.x > W+50 || b.y < -50 || b.y > H+50) return false;
+    return true;
+  });
+
+  // enemies update
+  enemies.forEach((e,idx)=>{
+    e.x += e.vx;
+    e.y += e.vy;
+    e.angle += 0.02 + e.type*0.01;
+    // simple behavior: stronger enemies sometimes fire
+    if(Math.random() < 0.002 + e.type*0.002) enemyFire(e);
+    // collision with player
+    if(dist(e.x,e.y,player.x,player.y) < (e.size/2 + player.w/2)){
+      player.hp -= 12 + e.type*8;
+      e.hp = 0;
+    }
+    // remove if offscreen bottom
+    if(e.y > H + 80) e.hp = 0;
+  });
+  // remove dead enemies and spawn drops
+  for(let i=enemies.length-1;i>=0;i--){
+    if(enemies[i].hp <= 0){
+      const e = enemies.splice(i,1)[0];
+      score += e.score;
+      kills++;
+      // chance to drop
+      dropAt(e.x,e.y);
+      // unlock progression: if score threshold reached, unlock items
+      checkProgressUnlocks();
+    }
+  }
+
+  // bullets vs enemies
+  for(let i=bullets.length-1;i>=0;i--){
+    const b = bullets[i];
+    if(b.owner === 'player'){
+      for(let j=enemies.length-1;j>=0;j--){
+        const e = enemies[j];
+        if(dist(b.x,b.y,e.x,e.y) < e.size/2 + 4){
+          e.hp -= b.power;
+          bullets.splice(i,1);
+          break;
+        }
+      }
+    } else {
+      // enemy bullets hit player
+      if(dist(b.x,b.y,player.x,player.y) < player.w/2 + 4){
+        player.hp -= 8;
+        bullets.splice(i,1);
+      }
+    }
+  }
+
+  // drops update and pickup
+  for(let i=drops.length-1;i>=0;i--){
+    const d = drops[i];
+    d.y += 1.2;
+    d.ttl -= dt;
+    if(d.ttl <= 0){ drops.splice(i,1); continue; }
+    if(dist(d.x,d.y,player.x,player.y) < 28){
+      // pickup
+      if(d.type === 'weapon'){
+        applyWeapon(d.sub);
+        showRecentDrop('Arma coletada: ' + d.sub);
+      } else if(d.type === 'life'){
+        player.hp = Math.min(player.maxHp, player.hp + d.sub);
+        showRecentDrop('Vida +'+d.sub);
+      } else if(d.type === 'ship'){
+        unlockItem('ship', d.sub);
+      } else if(d.type === 'color'){
+        unlockItem('color', d.sub);
+      }
+      drops.splice(i,1);
+    }
+  }
+
+  // check player death
+  if(player.hp <= 0){
+    endGame();
+  }
+
+  // update UI
+  scoreEl.textContent = score;
+  hpEl.textContent = Math.max(0, Math.floor(player.hp));
+  if(score > highscore){
+    highscore = score;
+    localStorage.setItem('os_highscore', highscore);
+    highEl.textContent = highscore;
+  }
+}
+
+function shoot(){
+  // rate control: simple cooldown by timestamp
+  if(!player._lastShot) player._lastShot = 0;
+  const now = Date.now();
+  const cooldown = player.weapon === 'spread' ? 220 : (player.weapon === 'laser' ? 120 : 180);
+  if(now - player._lastShot < cooldown) return;
+  player._lastShot = now;
+  if(player.weapon === 'single'){
+    fireBullet(player.x, player.y-18, 0, -6.5, 'player', 12, 2000);
+  } else if(player.weapon === 'spread'){
+    fireBullet(player.x, player.y-18, 0, -6.2, 'player', 10, 2000);
+    fireBullet(player.x-8, player.y-18, -1.2, -5.6, 'player', 8, 2000);
+    fireBullet(player.x+8, player.y-18, 1.2, -5.6, 'player', 8, 2000);
+  } else if(player.weapon === 'laser'){
+    // laser: fast thin bullets
+    fireBullet(player.x, player.y-18, 0, -10, 'player', 18, 900);
+  }
+}
+
+function applyWeapon(w){
+  if(w === 'single'){ player.weapon = 'single'; weaponEl.textContent = 'Tiro Simples'; }
+  else if(w === 'spread'){ player.weapon = 'spread'; weaponEl.textContent = 'Tiro em Leque'; player.weaponTimer = 20000; }
+  else if(w === 'laser'){ player.weapon = 'laser'; weaponEl.textContent = 'Laser'; player.weaponTimer = 12000; }
+}
+
+// ---------- Drawing ----------
+function draw(paused=false){
+  ctx.clearRect(0,0,W,H);
+  // background stars
+  drawStars();
+
+  // draw player
+  drawPlayer();
+
+  // bullets
+  bullets.forEach(b=>{
+    ctx.beginPath();
+    ctx.fillStyle = (b.owner==='player') ? '#fff' : '#ffb3b3';
+    ctx.arc(b.x,b.y, b.owner==='player'?3:3.5,0,Math.PI*2);
+    ctx.fill();
+  });
+
+  // enemies
+  enemies.forEach(e=>{
+    ctx.save();
+    ctx.translate(e.x,e.y);
+    ctx.rotate(e.angle);
+    // body
+    ctx.fillStyle = e.type===0 ? '#9bd' : (e.type===1 ? '#ffb86b' : '#ff6b6b');
+    ctx.beginPath();
+    ctx.moveTo(0,-e.size/2);
+    ctx.lineTo(e.size/2, e.size/2);
+    ctx.lineTo(-e.size/2, e.size/2);
+    ctx.closePath();
+    ctx.fill();
+    // hp bar
+    ctx.fillStyle = '#222';
+    ctx.fillRect(-e.size/2, e.size/2 + 6, e.size, 6);
+    ctx.fillStyle = '#0f0';
+    const hpW = Math.max(0, e.hp / (e.type===0?10:(e.type===1?25:60))) * e.size;
+    ctx.fillRect(-e.size/2, e.size/2 + 6, hpW, 6);
+    ctx.restore();
+  });
+
+  // drops
+  drops.forEach(d=>{
+    ctx.save();
+    ctx.translate(d.x,d.y);
+    ctx.fillStyle = '#222';
+    ctx.strokeStyle = '#fff';
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.rect(-10,-10,20,20);
+    ctx.fill();
+    ctx.stroke();
+    ctx.fillStyle = '#fff';
+    ctx.font = '11px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    let label = '?';
+    if(d.type==='weapon') label = 'W';
+    if(d.type==='life') label = '+';
+    if(d.type==='ship') label = 'S';
+    if(d.type==='color') label = 'C';
+    ctx.fillText(label,0,0);
+    ctx.restore();
+  });
+
+  // HUD
+  ctx.fillStyle = 'rgba(0,0,0,0.4)';
+  ctx.fillRect(8,8,160,36);
+  ctx.fillStyle = '#fff';
+  ctx.font = '14px sans-serif';
+  ctx.fillText('Pontos: ' + score, 16, 30);
+
+  if(paused){
+    ctx.fillStyle = 'rgba(0,0,0,0.6)';
+    ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = '#fff';
+    ctx.font = '28px sans-serif';
+    ctx.textAlign = 'center';
+    ctx.fillText('PAUSADO', W/2, H/2);
+  }
+}
+
+function drawPlayer(){
+  ctx.save();
+  ctx.translate(player.x, player.y);
+  // ship body
+  ctx.fillStyle = player.color;
+  ctx.beginPath();
+  ctx.moveTo(0,-player.h/2);
+  ctx.lineTo(player.w/2, player.h/2);
+  ctx.lineTo(-player.w/2, player.h/2);
+  ctx.closePath();
+  ctx.fill();
+  // thruster
+  ctx.fillStyle = 'rgba(255,160,60,0.9)';
+  ctx.beginPath();
+  ctx.ellipse(0, player.h/2 + 6, 6, 10, 0, 0, Math.PI*2);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawStars(){
+  // simple static stars background
+  ctx.fillStyle = '#001a2b';
+  ctx.fillRect(0,0,W,H);
+  for(let i=0;i<80;i++){
+    const x = (i*37) % W;
+    const y = (i*53) % H;
+    ctx.fillStyle = (i%7===0) ? '#fff' : '#9fb';
+    ctx.fillRect(x, y, (i%11===0)?2:1, (i%11===0)?2:1);
+  }
+}
+
+// ---------- Utilities ----------
+function dist(a,b,c,d){ return Math.hypot(a-c,b-d); }
+
+function endGame(){
+  running = false;
+  paused = false;
+  // save highscore already handled in update
+  alert('Game Over! Pontos: ' + score + '\\nRecorde: ' + highscore);
+}
+
+function showRecentDrop(text){
+  recentDropsEl.textContent = text;
+  setTimeout(()=>{ if(recentDropsEl.textContent === text) recentDropsEl.textContent = ''; }, 4000);
+}
+
+// ---------- Progression unlocks ----------
+function checkProgressUnlocks(){
+  // unlock ships/colors by score thresholds
+  defaultShips.forEach(s=>{
+    if(score >= s.unlock) unlockItem('ship', s.id);
+  });
+  defaultColors.forEach(c=>{
+    if(score >= c.unlock) unlockItem('color', c.id);
+  });
+  // unlock weapon by kills
+  if(kills >= 10) {
+    // small chance to unlock spread permanently (as a drop)
+    // but we also allow drops to give temporary weapons
+  }
+}
+
+// ---------- Buttons and UI ----------
+document.getElementById('startBtn').onclick = ()=> startGame();
+document.getElementById('toggleLobby').onclick = ()=> toggleLobby();
+document.getElementById('closeLobby').onclick = ()=> toggleLobby();
+
+function toggleLobby(){
+  paused = !paused;
+  lobbyPanel.style.display = paused ? 'block' : 'none';
+  renderLobby();
+}
+
+// initialize lobby UI
+renderLobby();
+
+// start automatically
+startGame();
+
+// small AI: occasionally spawn enemy bullets from strong enemies
+setInterval(()=>{
+  enemies.forEach(e=>{
+    if(e.type >= 1 && Math.random() < 0.2) enemyFire(e);
+  });
+}, 800);
+
+// Save progress periodically
+setInterval(()=>{ localStorage.setItem('os_unlocked', JSON.stringify(unlocked)); localStorage.setItem('os_highscore', highscore); }, 5000);
+
+</script>
+</body>
+</html>
